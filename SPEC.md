@@ -9,12 +9,15 @@ Checked against: SillyTavern 1.19.0 (`release`), SillyTavern/Extension-Speech-Re
 Add a settings block to SillyTavern's **Extensions drawer** that controls the Mic-Toggle
 ("hands-free voice sequencing") extension. Every hard-coded value that matters when tuning a
 VAD-based STT → LLM → TTS voice loop becomes a user setting. Along the way the extension is
-modernized into a proper ST module and its behaviour is extended in four ways:
+modernized into a proper ST module and its behaviour is extended in five ways:
 
 1. TTS detection covers ST's TTS audio playback (ElevenLabs, XTTS, Kokoro, etc.), not only System TTS.
-2. Speech Recognition's conflicting settings are managed automatically while hands-free is on.
-3. Two new endpointing behaviours: a no-speech timeout and a maximum utterance length.
-4. The `Ctrl+Shift+H` hotkey is replaced by a `/handsfree` slash command.
+2. The mic cannot re-arm while the LLM is still generating a reply (generation lock).
+3. Speech Recognition's conflicting settings are managed automatically while hands-free is on.
+4. A new endpointing behaviour: a maximum utterance length.
+5. The `Ctrl+Shift+H` hotkey is replaced by a `/handsfree` slash command.
+
+The README is rewritten as part of the same work (§16).
 
 The work edits Mic-Toggle directly. No companion extension and no public JS API.
 
@@ -129,8 +132,7 @@ or event. "Restart" means it takes effect by quietly restarting the VAD stream i
 | `levelThreshold` | `0.028` | 0.001–0.300, step 0.001 | slider + number, plus meter (§8) | live | `LEVEL_THRESHOLD` |
 | `minSpeechMs` | `350` | 50–3000, step 50 | slider + number | live | `MIN_SPEECH_MS` |
 | `silenceMsToStop` | `1100` | 200–5000, step 50 | slider + number | live | `SILENCE_MS_TO_STOP` |
-| `noSpeechTimeoutMs` | `0` (off) | 0, or 2000–120000, step 1000 | slider + number, "0 = wait forever" | live | new (§10.1) |
-| `maxUtteranceMs` | `0` (off) | 0, or 5000–300000, step 1000 | slider + number, "0 = no limit" | live | new (§10.2) |
+| `maxUtteranceMs` | `0` (off) | 0, or 5000–300000, step 1000 | slider + number, "0 = no limit" | live | new (§10) |
 | `ttsGapGraceMs` | `2000` | 0–10000, step 100 | slider + number | live | `TTS_GAP_GRACE_MS` |
 | `resumeCooldownMs` | `300` | 0–3000, step 50 | slider + number | live | `RESUME_COOLDOWN_MS` |
 | `echoCancellation` | `true` | bool | checkbox | restart | `getUserMedia` constraint |
@@ -147,6 +149,7 @@ or event. "Restart" means it takes effect by quietly restarting the VAD stream i
 | `detect.ttsAudioElement` | `true` | bool | checkbox | live | new (§6) |
 | `detect.ttsEvents` | `true` | bool | checkbox | live | new (§6) |
 | `detect.otherMedia` | `false` | bool | checkbox "Any other page audio/video" | live | new (§6) |
+| `generationLock` | `true` | bool | checkbox "Keep mic off while the AI is generating" | live | new (§6.1) |
 | `pollMs` | `50` | 10–500, step 10 | number | live (reschedules interval) | `POLL_MS` |
 | `fftSize` | `1024` | select: 256, 512, 1024, 2048, 4096 | select | restart | `analyser.fftSize` |
 | `calibrateSeconds` | `3` | 1–10 | number | next calibration | new (§8.2) |
@@ -197,6 +200,30 @@ Sources:
   extensions that use their own elements; risky because UI sounds and embedded media would also mute the mic.
 
 Toggling a source off mid-playback recomputes `speaking` immediately.
+
+### 6.1 Generation lock
+
+Separate from `speaking`, a `generating` flag stops the mic from arming while the LLM is still
+writing a reply. This matters with ST's "narrate while streaming" (`periodic_auto_generation`)
+and "narrate by paragraphs" options: paragraph 1 can finish playing while paragraph 2 is still
+being generated, and a gap longer than `ttsGapGraceMs` would otherwise re-arm the mic mid-reply.
+
+- `GENERATION_STARTED (type, options, dryRun)` sets `generating = true`, **except** when
+  `dryRun === true` (prompt-manager token counting) or `type === 'quiet'` (background generations
+  by other extensions, e.g. summaries).
+- `GENERATION_ENDED` and `GENERATION_STOPPED` set `generating = false`. `GENERATION_ENDED` fires
+  on completion, error and stop, so it reliably releases the lock.
+- Also cleared on `CHAT_CHANGED` and when hands-free is disabled.
+- While `generating` is true, the gap-grace/cooldown chain still runs, but the final
+  `enforceMic(true)` is skipped. When `generating` falls to false and `speaking` is false, the
+  normal grace chain starts again from the beginning.
+- If `generating` becomes true while the mic is armed (e.g. the user typed and sent a message),
+  disarm the mic.
+- Controlled by `generationLock` (default on). Handlers return immediately; no awaits.
+
+**Known behaviour, unchanged by design:** if a reply produces no TTS at all (TTS disabled, or
+"narrate quoted/dialogues only" skips everything), nothing re-arms the mic. The user clicks the
+mic (or runs `/handsfree on`) to continue. This is documented in the README.
 
 ## 7. Speech Recognition auto-management
 
@@ -256,16 +283,7 @@ later. If `manageStt` is switched off while hands-free is on, restore immediatel
 - **`showPill`:** add or remove the pill. Its click and appearance stay as today, but the styles
   move to `style.css` using theme variables.
 
-## 10. New endpointing behaviours
-
-### 10.1 No-speech timeout (`noSpeechTimeoutMs`, 0 = off)
-- Starts when the mic becomes armed (recording) and `speaking` is false.
-- If no speech start (RMS ≥ threshold) is detected before it expires, disarm the mic: click to stop
-  recording, via `enforceMic(false)`. Then enter state **Idle (timed out)**.
-- The mic is not re-armed automatically until the next TTS cycle, `/handsfree on`, or a manual mic click.
-- See open question Q2 about transcription of the silent clip.
-
-### 10.2 Max utterance (`maxUtteranceMs`, 0 = off)
+## 10. New endpointing behaviour: max utterance (`maxUtteranceMs`, 0 = off)
 - Starts at the first detected speech start in a recording.
 - When it expires, end and transcribe exactly as the silence endpoint does (one click), then reset
   the speech timing state.
@@ -294,10 +312,10 @@ The status line at the top of the drawer shows one of the states below, plus any
 | Off | `enabled` false |
 | Waiting for mic button | enabled, mic button not found yet |
 | Idle | enabled, not speaking, mic not recording, no timers |
-| Idle (timed out) | after a no-speech timeout |
 | Listening | mic recording, no speech yet |
 | Hearing speech | mic recording, speech started |
 | AI speaking | `speaking` true |
+| AI generating | `generating` true, `speaking` false |
 | Grace wait | grace timer running |
 | Re-arming | cooldown timer running or `enforceMic` retrying |
 | Error | last `enforceMic` exhausted retries, or `getUserMedia` failed (message shown) |
@@ -319,7 +337,6 @@ toggle handler.
   [meter ███████▏      |        ]  [Start meter] [Calibrate (stay quiet)]
   Min speech           [slider] [350] ms
   Silence to stop      [slider] [1100] ms
-  No-speech timeout    [slider] [0] ms (0 = wait forever)
   Max utterance        [slider] [0] ms (0 = no limit)
   ── TTS sequencing ───────────────────────────────
   Gap grace            [slider] [2000] ms
@@ -332,6 +349,7 @@ toggle handler.
   [Reset to defaults] [Export] [Import]
   ▶ Advanced / Debug   (nested inline-drawer)
       Detection sources: [x] System TTS [x] ST TTS audio [x] ST TTS events [ ] Other page media
+      [x] Keep mic off while the AI is generating
       Poll interval [50]   FFT size [1024 ▾]
       Calibration seconds [3]   Calibration multiplier [2.5]
       Click verify [120]   Max retries [4]
@@ -388,29 +406,39 @@ UI rules:
    Toggling echo cancellation while listening restarts the stream within ~300 ms, with no error.
 8. The meter tracks speech while the drawer is open. Calibrate in a quiet room suggests a value
    between 0.005 and 0.3, and Apply updates the slider.
-9. `noSpeechTimeoutMs = 5000`: the mic disarms 5 s after arming if nobody speaks.
-   `maxUtteranceMs = 10000`: continuous speech is transcribed at 10 s.
+9. `maxUtteranceMs = 10000`: continuous speech is transcribed at 10 s.
 10. `/handsfree toggle` flips state and returns `on`/`off`. `/handsfree status` returns the state
     name. `Ctrl+Shift+H` does nothing.
 11. Export → Reset → Import restores every exported value.
 12. The drawer looks native under at least one light and one dark theme and at phone width, and
     is operable by keyboard.
+13. With "narrate while streaming" on and a slow model, the mic does not arm between narrated
+    paragraphs of one reply. It arms only after generation ends and the last audio finishes plus
+    grace and cooldown. A dry run (editing the prompt manager) or a quiet generation never sets
+    the lock.
+14. The README covers install, the drawer, `/handsfree`, and the recommended TTS/STT setup, and
+    its code fences render correctly.
 
-## 16. Open questions
-- **Q1. No-TTS turns:** if a reply has no narration (TTS off, or "narrate" filters skip it), the
-  mic never re-arms, both today and under this spec. Should the mic arm after `GENERATION_ENDED` /
-  `MESSAGE_RECEIVED` when no TTS job starts within N ms?
-- **Q2. No-speech timeout action:** clicking the mic to stop recording sends near-silent audio to
-  STT, and Whisper-family models may hallucinate ("Thank you."). With `auto_send` that would post a
-  junk message. Options: accept the risk; check the transcript and drop it (needs a hook into STT
-  output, which is currently not possible without an STT change); or stop STT's recorder some other way.
-- **Q3. Arming during LLM generation:** should the mic be forced off between send and first TTS
-  (`GENERATION_STARTED` → first `TTS_JOB_STARTED`)? Today it stays off only because STT turned it
-  off on transcribe.
-- **Q4. README:** update the install section (currently has a broken code fence) and document the
-  slash command and recommended STT setup. Assumed in scope unless told otherwise.
+## 16. Decisions (formerly open questions)
+
+- **D1. Replies with no TTS (was Q1):** left stalled by design. Nothing re-arms the mic; the user
+  clicks it or runs `/handsfree on`. Documented in the README. (§6.1)
+- **D2. No-speech timeout (was Q2): dropped.** Speech Recognition has no cancel action: stopping
+  a recording always sends the audio for transcription. STT skips *empty* transcripts, but
+  Whisper-family models often hear silence as "Thank you." or "you.", which with `auto_send` would
+  be posted as a user message. No safe way to discard it exists without changing STT.
+- **D3. Generation lock (was Q3): adopted.** See §6.1.
+- **D4. README (was Q4): in scope.** Rewrite `README.md` with the same implementation:
+  - Fix the install section (broken code fences, missing step 2).
+  - Document the drawer settings, calibration and `/handsfree`.
+  - Recommended setup: Speech Recognition installed with a non-streaming provider; any ST TTS
+    provider; mention that hands-free manages STT voice activation and message mode while on.
+  - Known behaviour from D1.
+  - Remove the "Works with Whisper (Extras) + System TTS" limitation line.
 
 ## 17. Future work
+- No-speech timeout, if Speech Recognition ever gains a way to cancel a recording without
+  transcribing it (see D2).
 - Barge-in (stop TTS when the user speaks; needs echo cancellation and a separate threshold).
 - Named presets (Quiet room / Noisy room / Headset).
 - Wand-menu quick toggle.
