@@ -43,14 +43,7 @@ competes with Mic-Toggle's for control of the same mic button.
 
 ### Solutions
 
-#### S1. Document the structural limitations in the spec
-Add a "Structural limitations" section to `SPEC.md` listing P1–P5. Each remaining workaround in
-the spec is then labelled as temporary and linked to the problem it compensates for. A future
-systemic redesign starts from this map instead of rediscovering it.
-
-Addresses: P1–P5 (documentation; no behaviour change).
-
-#### S2. Reconsider STT auto-management (SPEC §7)
+#### S1. Reconsider STT auto-management (SPEC §7)
 SPEC §7 has Mic-Toggle change STT's voice-activation and message-mode settings by driving STT's
 UI controls, snapshot the previous values, and restore them conditionally. This is a workaround
 layered on P2 and P5 that a later redesign would have to remove. Options:
